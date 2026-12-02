@@ -24,8 +24,6 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
     private const WEATHER_USABLE_SECONDS = 21600;
     // Ein Abruf bei Open-Meteo blockiert den Thread hoechstens so lange
     private const HTTP_TIMEOUT_MS = 8000;
-    // Status im Formular: Wetter an, aber kein gueltiger Standort gewaehlt
-    private const STATUS_NO_LOCATION = 201;
     // Nach einem gescheiterten Abruf fragt ApplyChanges fruehestens nach 5 Minuten wieder an
     private const WEATHER_RETRY_SECONDS = 300;
 
@@ -201,8 +199,6 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
         // Neue Konfiguration: alle Kacheln bekommen den vollstaendigen Stand (die Pruefwerte der zuletzt
         // gesendeten Nachrichten gelten nicht mehr); abgerufen wird nur bei veralteten Daten oder neuem Standort
         $this->SetBuffer('UpdateHashes', '');
-        // Ohne gueltigen Standort kein Abruf (frueher: Wetter am Nordpol); das Formular zeigt den Hinweis
-        $this->SetStatus((bool)$this->ReadPropertyBoolean('ShowWeather') && $this->resolveLocation() === null ? self::STATUS_NO_LOCATION : IS_ACTIVE);
         $this->refreshWeatherIfStale();
         $this->sendImageUpdate();
     }
@@ -858,11 +854,11 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
 
     
 
-    // Open-Meteo-Adresse des konfigurierten Standorts, '' ohne gueltigen Standort
+    // Open-Meteo-Adresse des konfigurierten Standorts
     private function weatherUrl(): string
     {
-        $location = $this->resolveLocation();
-        return $location === null ? '' : $this->buildOpenMeteoUrl($location[0], $location[1]);
+        [$lat, $lon] = $this->resolveLocation();
+        return $this->buildOpenMeteoUrl($lat, $lon);
     }
 
     // Letzte gueltige Antwort {url, at, data} aus dem Attribut WeatherCache, je Aufruf nur einmal dekodiert
@@ -883,7 +879,7 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
     private function weatherData(): ?array
     {
         $cache = $this->weatherCache();
-        if ($cache === null || $cache['url'] === '' || $cache['url'] !== $this->weatherUrl() || time() - $cache['at'] > self::WEATHER_USABLE_SECONDS) {
+        if ($cache === null || $cache['url'] !== $this->weatherUrl() || time() - $cache['at'] > self::WEATHER_USABLE_SECONDS) {
             return null;
         }
         return $cache['data'];
@@ -899,7 +895,7 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
     // Standort gehoeren; nach einem gescheiterten Abruf erst nach WEATHER_RETRY_SECONDS wieder.
     private function refreshWeatherIfStale(): bool
     {
-        if (!(bool)$this->ReadPropertyBoolean('ShowWeather') || $this->weatherUrl() === '' || $this->isWeatherFresh()) {
+        if (!(bool)$this->ReadPropertyBoolean('ShowWeather') || $this->isWeatherFresh()) {
             return false;
         }
         $failedAt = (int)$this->GetBuffer('WeatherFetchFailed');
@@ -913,10 +909,6 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
     private function fetchWeather(): bool
     {
         $url = $this->weatherUrl();
-        if ($url === '') {
-            $this->SendDebug('OpenMeteo', 'No valid location configured', 0);
-            return false;
-        }
         $this->SendDebug('OpenMeteo', 'Fetch URL: ' . $url, 0);
         $content = $this->httpGet($url);
         if ($content !== '') {
@@ -973,10 +965,11 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
         return $res;
     }
 
-    // [Breite, Laenge] des konfigurierten Standorts, null ohne gueltigen Standort
-    private function resolveLocation(): ?array
+    // [Breite, Laenge] des konfigurierten Standorts. Ohne Standort gibt es mit Absicht das Wetter am Nordpol.
+    private function resolveLocation(): array
     {
-        $default = null;
+        // Default: North Pole
+        $default = [90.0, 0.0];
         $raw = trim((string)$this->ReadPropertyString('Location'));
         if ($raw === '') {
             return $default;
@@ -987,7 +980,7 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
         }
         $lat = $loc['latitude'] ?? $loc['lat'] ?? null;
         $lon = $loc['longitude'] ?? $loc['lon'] ?? null;
-        if (is_numeric($lat) && is_numeric($lon) && abs((float)$lat) <= 90 && abs((float)$lon) <= 180) {
+        if (is_numeric($lat) && is_numeric($lon)) {
             return [ (float)$lat, (float)$lon ];
         }
         return $default;

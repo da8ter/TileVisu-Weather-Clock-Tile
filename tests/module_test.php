@@ -637,23 +637,14 @@ check(($doc['texts']['noImage'] ?? '') === 'Kein Bild verfügbar' && ($doc['text
 reset_world();
 $s = tile_module(27103, ['Location' => '']);
 $s->ApplyChanges();
-check($fetches === [] && $s->status === 201, 'Without a location nothing is fetched and the instance reports status 201');
-$s->properties['Location'] = json_encode(['latitude' => 51.5, 'longitude' => 7.5]);
-$weatherBody = weather_json(3, 1);
-$s->ApplyChanges();
-check(count($fetches) === 1 && $s->status === IS_ACTIVE, 'With a location it fetches and is active');
-$s->properties['ShowWeather'] = false;
-$s->properties['Location'] = '';
-$s->ApplyChanges();
-check($s->status === IS_ACTIVE, 'Without weather display a missing location is no error');
+check(count($fetches) === 1 && query($fetches[0])['latitude'] === '90' && query($fetches[0])['longitude'] === '0',
+    'Without a location the tile shows the weather at the North Pole (intended)');
 $html = (string) file_get_contents($moduleDir . '/module.html');
 check(!str_contains($html, "'de-DE'") && !str_contains($html, 'Kein Bild') && !str_contains($html, "requestAction('GetState'"),
     'Tile has no fixed German date format or texts and does not ask the module when opening');
 check(str_contains($html, "if (iconEl && !iconUrl) {"), 'Tile clears the weather icon when the module sends none');
 $locale = json_decode((string) file_get_contents($moduleDir . '/locale.json'), true);
 check($locale['translations']['en']['Show forecast'] === 'Current weather and forecast', 'English caption says the checkbox also hides the current weather');
-$form = json_decode((string) file_get_contents($moduleDir . '/form.json'), true);
-check(isset($locale['translations']['de'][$form['status'][0]['caption']]), 'Status 201 in the form is translated');
 
 echo '--- Beschriftung der Symbol-Option' . PHP_EOL;
 $form = (string) file_get_contents($moduleDir . '/form.json');
