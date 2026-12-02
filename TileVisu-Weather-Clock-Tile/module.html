@@ -503,6 +503,9 @@
     let dateFontSizePx = 0;        // 0 = use CSS default
     let dateScaleFactor = 1;       // 1..5 factor for date size relative to clock
     let clockVerticalPercent = 50;
+    // Texte und Sprache kommen vom Modul im Kacheldokument (übersetzt); Vorgaben bis dahin englisch
+    let texts = { noImage: 'No image available', messageError: 'Error while processing the message', updateError: 'Error while updating the visualization' };
+    let locale;
     let suppressNonWindowResize = true;
     let inWindowResize = false;
     let initialClockLayoutDone = false;
@@ -567,7 +570,7 @@
       const bgA = document.getElementById('bgA');
       const bgB = document.getElementById('bgB');
       if (!url || typeof url !== 'string' || url.trim() === '') {
-        showError('Kein Bild verfügbar');
+        showError(texts.noImage);
         return;
       }
       // Die Adresse ist versioniert (neuer Inhalt, neue Adresse): kein eigener Cache-Buster, der Browser darf cachen
@@ -601,10 +604,10 @@
           updateDate();
           document.body.classList.remove('show-error');
         };
-        img.onerror = () => showError('Kein Bild verfügbar');
+        img.onerror = () => showError(texts.noImage);
         img.src = finalUrl;
       } catch (_) {
-        showError('Kein Bild verfügbar');
+        showError(texts.noImage);
       }
     }
 
@@ -936,7 +939,7 @@
       }
       shownDateKey = new Date().toDateString();
       try {
-        const formatter = new Intl.DateTimeFormat('de-DE', {
+        const formatter = new Intl.DateTimeFormat(locale, {
           day: '2-digit',
           month: 'long',
           year: 'numeric'
@@ -945,7 +948,7 @@
         dateEl.textContent = formattedDate;
       } catch (e) {
         // Fallback to simple date format
-        dateEl.textContent = new Date().toLocaleDateString('de-DE');
+        dateEl.textContent = new Date().toLocaleDateString();
       }
     }
 
@@ -966,9 +969,19 @@
           try {
             data = JSON.parse(data);
           } catch (parseError) {
-            showError('Ungültiges JSON vom Modul: ' + data.substring(0, 100));
+            showError(texts.messageError);
             return;
           }
+        }
+
+        if (data.texts && typeof data.texts === 'object') {
+          texts = Object.assign({}, texts, data.texts);
+          const fc = document.getElementById('forecast');
+          if (fc && typeof texts.forecast === 'string') fc.setAttribute('aria-label', texts.forecast);
+        }
+        if (typeof data.locale === 'string' && data.locale) {
+          locale = data.locale;
+          updateDate();
         }
 
         // FlipClock-Dateien: fertige Adressen vom Modul, einmal geladen
@@ -1064,7 +1077,7 @@
               } else if (!sw) {
                 clearImage();
               } else {
-                showError('Kein Bild verfügbar');
+                showError(texts.noImage);
               }
             }
             if (Array.isArray(data.forecast)) {
@@ -1094,7 +1107,7 @@
         }
       } catch (e) {
         console.error(e);
-        showError('Fehler beim Verarbeiten der Nachricht');
+        showError(texts.messageError);
       }
     }
 
@@ -1104,7 +1117,7 @@
         handleMessage(data);
       } catch (e) {
         console.error(e);
-        try { showError('Fehler beim Aktualisieren der Visualisierung'); } catch (_) {}
+        try { showError(texts.updateError); } catch (_) {}
       }
     }
 
@@ -1151,7 +1164,7 @@
         temps.className = 'fi-temps';
         const maxVal = (typeof d.max === 'number') ? d.max : null;
         const minVal = (typeof d.min === 'number') ? d.min : null;
-        const dayName = shortenDayName(d.label || '');
+        const dayName = typeof d.short === 'string' && d.short ? d.short : shortenDayName(d.label || '');
         let tempStr = '';
         if (maxVal !== null && minVal !== null) {
           const lo = Math.min(minVal, maxVal);
@@ -1273,7 +1286,11 @@
 
       const iconUrl = (typeof tempData.iconUrl === 'string' && tempData.iconUrl.trim()) ? tempData.iconUrl.trim() : '';
       const iconEl = document.getElementById('temperature-icon');
-      if (iconEl && iconUrl) {
+      if (iconEl && !iconUrl) {
+        // Keine (gültigen) Wetterdaten mehr: kein altes Symbol stehen lassen
+        iconEl.classList.remove('has-icon', 'has-image');
+        iconEl.innerHTML = '';
+      } else if (iconEl) {
         iconEl.classList.remove('has-icon', 'has-image');
         iconEl.innerHTML = '';
         const img = document.createElement('img');
@@ -1323,16 +1340,6 @@
       scheduleLeftStackScale();
     }
 
-    function requestInitial() {
-      try {
-        // Den Stand bringt das Kacheldokument mit. Das Modul ruft nur bei veralteten Wetterdaten neu ab und
-        // schickt dann allen Kacheln den neuen Stand.
-        requestAction('GetState', 0);
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
     window.addEventListener('resize', scheduleLeftStackScale);
     window.addEventListener('resize', () => {
       // Allow smooth live scaling during resize by removing inline font-size
@@ -1358,7 +1365,6 @@
     });
 
     document.addEventListener('DOMContentLoaded', () => {
-      requestInitial();
       initClock();
       applyClockVertical();
       scheduleLeftStackScale();
@@ -1381,7 +1387,7 @@
           <div id="temperature-minmax"></div>
         </div>
       </div>
-      <div id="forecast" aria-label="3-Tage-Vorhersage"></div>
+      <div id="forecast" aria-label="Forecast"></div>
     </div>
     <img id="img" alt="" />
     <div id="clock-wrapper">

@@ -481,27 +481,28 @@ tile($d);
 check($fetches === [] && $d->updates === [], 'Opening the tile with outdated data still fetches nothing (renders the cached state)');
 $weatherBody = weather_json(3, 1);
 $d->RequestAction('GetState', 0);
+check($fetches === [] && $d->updates === [], 'GetState never fetches, even with data older than 70 minutes (no fetch in the open path)');
+$d->ApplyChanges();
 check(count($fetches) === 1 && last_message($d->updates, 'image')['imageName'] === 'thick-cloud-day',
-    'GetState with data older than 70 minutes fetches once and sends the new state');
-$d->RequestAction('GetState', 0);
-check(count($fetches) === 1, 'Right afterwards GetState fetches nothing');
+    'ApplyChanges with data older than 70 minutes fetches once and sends the new state');
+$d->ApplyChanges();
+check(count($fetches) === 1, 'Right afterwards ApplyChanges fetches nothing');
 $age($d, 5000);
 $before = $d->attributes['WeatherCache'];
 $weatherBody = '';
 $fetches = [];
-$d->updates = [];
-$d->RequestAction('GetState', 0);
-check(count($fetches) === 1 && $d->updates === [] && $d->attributes['WeatherCache'] === $before, 'Failed fetch keeps the cached answer and sends nothing');
-$d->RequestAction('GetState', 0);
 $d->ApplyChanges();
-check(count($fetches) === 1, 'After a failed fetch neither GetState nor ApplyChanges try again within 5 minutes');
+$d->updates = [];
+check(count($fetches) === 1 && $d->attributes['WeatherCache'] === $before, 'Failed fetch keeps the cached answer');
+$d->ApplyChanges();
+check(count($fetches) === 1, 'After a failed fetch ApplyChanges does not try again within 5 minutes');
 check(last_message($d->updates, 'image')['imageName'] === 'thick-cloud-day', 'Meanwhile the tiles keep the last known weather');
 $d->buffers['WeatherFetchFailed'] = (string) (time() - 301);
-$d->RequestAction('GetState', 0);
-check(count($fetches) === 2, 'After 5 minutes the next GetState tries again');
+$d->ApplyChanges();
+check(count($fetches) === 2, 'After 5 minutes the next ApplyChanges tries again');
 $weatherBody = '{"error":true,"reason":"Latitude must be in range of -90 to 90°."}';
 $d->buffers['WeatherFetchFailed'] = '';
-$d->RequestAction('GetState', 0);
+$d->ApplyChanges();
 check(count($fetches) === 3 && $d->attributes['WeatherCache'] === $before, 'Open-Meteo error answer counts as failure and keeps the cache');
 $weatherBody = weather_json(0, 1);
 $d->buffers['WeatherFetchFailed'] = '';
@@ -604,6 +605,55 @@ check($bild(61, true) === 'light-rain-shower-day' && $bild(73, false) === 'heavy
 echo '--- Abruf ohne unsicheren SSL-Rueckfall' . PHP_EOL;
 $quelle = (string) file_get_contents($moduleDir . '/module.php');
 check(!preg_match("~'verify_peer'\\s*=>\\s*false|CURLOPT_SSL_VERIFYPEER\\s*=>\\s*false~", $quelle), 'No request without certificate check');
+
+echo '--- Befunde der Durchsicht 02.12.2026' . PHP_EOL;
+reset_world();
+$weatherBody = '';
+$fetchOptions = [];
+$r = tile_module(27101);
+$r->ApplyChanges();
+check(count($fetches) === 1 && $fallbackFetches === [], 'A failed fetch makes one attempt, no chain of fallback transports');
+check(array_keys($fetchOptions[0]) === ['Timeout', 'VerifyPeer', 'VerifyHost'] && $fetchOptions[0]['Timeout'] <= 10000
+    && $fetchOptions[0]['VerifyPeer'] === true, 'Only documented options, short timeout, certificate check');
+check(query($fetches[0])['timezone'] === 'auto', 'Open-Meteo cuts the days in the time zone of the location');
+// Standort 10 Stunden vor UTC: "heute" ist dort der Tag von (jetzt - 10 h)
+reset_world();
+$there = gmdate('Y-m-d', time() - 36000);
+$body = json_decode(weather_json(3, 0, -0.3, $there), true);
+$body['utc_offset_seconds'] = -36000;
+$weatherBody = json_encode($body);
+$r = tile_module(27102);
+$r->ApplyChanges();
+$msg = last_message($r->updates, 'image');
+check($msg['forecast'][0]['label'] === german_day($there), 'Today is the day at the location (utc_offset_seconds), not at the server');
+check($msg['temperature']['value'] === '0°C', 'Slightly negative temperatures read 0°C, not -0°C');
+check($msg['forecast'][0]['short'] === substr(german_day($there), 0, 2), 'Forecast carries the translated short day name');
+$icon = static fn (int $code, bool $day): string => (new ReflectionMethod($r, 'iconSource'))->invoke($r, $code, $day);
+check($icon(0, true) !== $icon(0, false) && $msg['forecast'][2]['iconUrl'] === $icon(0, true),
+    'Daily forecast uses day icons at night (clear sky shows the sun, not the moon)');
+$doc = tile($r)['message'];
+check(($doc['texts']['noImage'] ?? '') === 'Kein Bild verfügbar' && ($doc['texts']['forecast'] ?? '') === 'Vorhersage',
+    'The tile document carries the translated tile texts');
+reset_world();
+$s = tile_module(27103, ['Location' => '']);
+$s->ApplyChanges();
+check($fetches === [] && $s->status === 201, 'Without a location nothing is fetched and the instance reports status 201');
+$s->properties['Location'] = json_encode(['latitude' => 51.5, 'longitude' => 7.5]);
+$weatherBody = weather_json(3, 1);
+$s->ApplyChanges();
+check(count($fetches) === 1 && $s->status === IS_ACTIVE, 'With a location it fetches and is active');
+$s->properties['ShowWeather'] = false;
+$s->properties['Location'] = '';
+$s->ApplyChanges();
+check($s->status === IS_ACTIVE, 'Without weather display a missing location is no error');
+$html = (string) file_get_contents($moduleDir . '/module.html');
+check(!str_contains($html, "'de-DE'") && !str_contains($html, 'Kein Bild') && !str_contains($html, "requestAction('GetState'"),
+    'Tile has no fixed German date format or texts and does not ask the module when opening');
+check(str_contains($html, "if (iconEl && !iconUrl) {"), 'Tile clears the weather icon when the module sends none');
+$locale = json_decode((string) file_get_contents($moduleDir . '/locale.json'), true);
+check($locale['translations']['en']['Show forecast'] === 'Current weather and forecast', 'English caption says the checkbox also hides the current weather');
+$form = json_decode((string) file_get_contents($moduleDir . '/form.json'), true);
+check(isset($locale['translations']['de'][$form['status'][0]['caption']]), 'Status 201 in the form is translated');
 
 echo '--- Beschriftung der Symbol-Option' . PHP_EOL;
 $form = (string) file_get_contents($moduleDir . '/form.json');

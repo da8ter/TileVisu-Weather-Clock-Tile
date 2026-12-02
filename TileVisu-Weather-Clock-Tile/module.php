@@ -18,11 +18,15 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
     // Erlaubte Angaben: Wetterbild ohne Endung, Symbol als Pfad unter assets/icons - andere Zeichen und .. nie
     private const BACKGROUND_NAME_PATTERN = '~\A[a-z0-9-]+\z~';
     private const ICON_PATH_PATTERN = '~\A(?:(?:full|outline)/)?(?:animated|static)/[a-z0-9-]+\.(webp|gif|png|svg)\z~';
-    // Zwischengespeicherte Open-Meteo-Antwort: bis 70 Minuten frisch (Stundentimer mit Reserve), danach darf das
-    // Oeffnen der Kachel oder ApplyChanges neu abrufen; aelter als 6 Stunden wird sie nicht mehr angezeigt
+    // Zwischengespeicherte Open-Meteo-Antwort: bis 70 Minuten frisch (Stundentimer mit Reserve), danach darf
+    // ApplyChanges neu abrufen (das Oeffnen der Kachel nie); aelter als 6 Stunden wird sie nicht mehr angezeigt
     private const WEATHER_FRESH_SECONDS = 4200;
     private const WEATHER_USABLE_SECONDS = 21600;
-    // Nach einem gescheiterten Abruf fragen Kachel und ApplyChanges fruehestens nach 5 Minuten wieder an
+    // Ein Abruf bei Open-Meteo blockiert den Thread hoechstens so lange
+    private const HTTP_TIMEOUT_MS = 8000;
+    // Status im Formular: Wetter an, aber kein gueltiger Standort gewaehlt
+    private const STATUS_NO_LOCATION = 201;
+    // Nach einem gescheiterten Abruf fragt ApplyChanges fruehestens nach 5 Minuten wieder an
     private const WEATHER_RETRY_SECONDS = 300;
 
     // Je Aufruf einmal dekodierter Zwischenspeicher (Schluessel: Rohtext des Attributs)
@@ -197,6 +201,8 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
         // Neue Konfiguration: alle Kacheln bekommen den vollstaendigen Stand (die Pruefwerte der zuletzt
         // gesendeten Nachrichten gelten nicht mehr); abgerufen wird nur bei veralteten Daten oder neuem Standort
         $this->SetBuffer('UpdateHashes', '');
+        // Ohne gueltigen Standort kein Abruf (frueher: Wetter am Nordpol); das Formular zeigt den Hinweis
+        $this->SetStatus((bool)$this->ReadPropertyBoolean('ShowWeather') && $this->resolveLocation() === null ? self::STATUS_NO_LOCATION : IS_ACTIVE);
         $this->refreshWeatherIfStale();
         $this->sendImageUpdate();
     }
@@ -215,6 +221,13 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
         // das Oeffnen ruft nichts bei Open-Meteo ab. Die FlipClock-Dateien braucht nur der Erstaufbau.
         $message = $this->imageMessage();
         $message['flipclock'] = $this->flipClockSources();
+        $message['texts'] = [
+            'noImage'      => $this->Translate('No image available'),
+            'messageError' => $this->Translate('Error while processing the message'),
+            'updateError'  => $this->Translate('Error while updating the visualization'),
+            'forecast'     => $this->Translate('Forecast'),
+        ];
+        $message['locale'] = function_exists('IPS_GetSystemLanguage') ? str_replace('_', '-', (string)IPS_GetSystemLanguage()) : '';
         $json = json_encode($message, JSON_INVALID_UTF8_SUBSTITUTE);
         if ($json === false) {
             $this->SendDebug('Tile', 'JSON encoding failed: ' . json_last_error_msg(), 0);
@@ -244,11 +257,8 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
                 $this->UpdateNow();
                 return;
             case 'GetState':
-                // Die Kachel bringt ihren Stand im Dokument mit (GetVisualizationTile). Abgerufen und an alle
-                // Kacheln gesendet wird nur, wenn die Wetterdaten veraltet sind.
-                if ($this->refreshWeatherIfStale()) {
-                    $this->sendImageUpdate();
-                }
+                // Fruehere Kachelfassungen fragen beim Oeffnen nach. Den Stand bringt das Kacheldokument mit
+                // (GetVisualizationTile); abgerufen wird nur im Timer und in ApplyChanges, nie beim Oeffnen.
                 return;
         }
         throw new Exception('Invalid Ident');
@@ -817,31 +827,25 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
         $tMax  = isset($daily['temperature_2m_max']) && is_array($daily['temperature_2m_max']) ? $daily['temperature_2m_max'] : [];
         $tMin  = isset($daily['temperature_2m_min']) && is_array($daily['temperature_2m_min']) ? $daily['temperature_2m_min'] : [];
 
-        // Determine current day/night for icon variant
-        $isDayNow = null;
-        if (isset($data['current']) && is_array($data['current']) && isset($data['current']['is_day'])) {
-            $isDayNow = ((int)$data['current']['is_day'] === 1);
-        }
-        if ($isDayNow === null) {
-            $isDayNow = $this->isDayByClock();
-        }
-
-        // Tage vor heute auslassen: ein zwischengespeicherter Stand von gestern begaenne sonst mit dem falschen Tag
-        $today = date('Y-m-d');
+        // Tage vor heute auslassen: ein zwischengespeicherter Stand von gestern begaenne sonst mit dem falschen Tag.
+        // Open-Meteo schneidet die Tage in der Ortszeit des Standorts (timezone=auto), also "heute" auch dort.
+        $offset = is_numeric($data['utc_offset_seconds'] ?? null) ? (int)$data['utc_offset_seconds'] : null;
+        $today = $offset === null ? date('Y-m-d') : gmdate('Y-m-d', time() + $offset);
         $count = min(count($times), count($codes), count($tMax), count($tMin));
         for ($i = 0; $i < $count && count($out) < 4; $i++) {
             $date = (string)($times[$i] ?? '');
             if ($date !== '' && $date < $today) {
                 continue;
             }
-            $label = $this->germanDayNameFromDate($date);
+            [$label, $short] = $this->dayNames($date);
             $max   = is_numeric($tMax[$i] ?? null) ? (int)round((float)$tMax[$i]) : null;
             $min   = is_numeric($tMin[$i] ?? null) ? (int)round((float)$tMin[$i]) : null;
             $code  = (int)($codes[$i] ?? 0);
-            // Use OpenMeteo WMO code directly for icon filename with current day/night variant
-            $iconUrl = $this->iconSource($code, $isDayNow);
+            // Tagesvorhersage: immer das Tagessymbol, auch wenn es gerade Nacht ist
+            $iconUrl = $this->iconSource($code, true);
             $out[] = [
                 'label' => $label,
+                'short' => $short,
                 'max' => $max,
                 'min' => $min,
                 'icon' => '',
@@ -854,11 +858,11 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
 
     
 
-    // Open-Meteo-Adresse des konfigurierten Standorts
+    // Open-Meteo-Adresse des konfigurierten Standorts, '' ohne gueltigen Standort
     private function weatherUrl(): string
     {
-        [$lat, $lon] = $this->resolveLocation();
-        return $this->buildOpenMeteoUrl($lat, $lon);
+        $location = $this->resolveLocation();
+        return $location === null ? '' : $this->buildOpenMeteoUrl($location[0], $location[1]);
     }
 
     // Letzte gueltige Antwort {url, at, data} aus dem Attribut WeatherCache, je Aufruf nur einmal dekodiert
@@ -879,7 +883,7 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
     private function weatherData(): ?array
     {
         $cache = $this->weatherCache();
-        if ($cache === null || $cache['url'] !== $this->weatherUrl() || time() - $cache['at'] > self::WEATHER_USABLE_SECONDS) {
+        if ($cache === null || $cache['url'] === '' || $cache['url'] !== $this->weatherUrl() || time() - $cache['at'] > self::WEATHER_USABLE_SECONDS) {
             return null;
         }
         return $cache['data'];
@@ -895,7 +899,7 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
     // Standort gehoeren; nach einem gescheiterten Abruf erst nach WEATHER_RETRY_SECONDS wieder.
     private function refreshWeatherIfStale(): bool
     {
-        if (!(bool)$this->ReadPropertyBoolean('ShowWeather') || $this->isWeatherFresh()) {
+        if (!(bool)$this->ReadPropertyBoolean('ShowWeather') || $this->weatherUrl() === '' || $this->isWeatherFresh()) {
             return false;
         }
         $failedAt = (int)$this->GetBuffer('WeatherFetchFailed');
@@ -909,6 +913,10 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
     private function fetchWeather(): bool
     {
         $url = $this->weatherUrl();
+        if ($url === '') {
+            $this->SendDebug('OpenMeteo', 'No valid location configured', 0);
+            return false;
+        }
         $this->SendDebug('OpenMeteo', 'Fetch URL: ' . $url, 0);
         $content = $this->httpGet($url);
         if ($content !== '') {
@@ -930,83 +938,45 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
         return true;
     }
 
-    // Antworttext einer Open-Meteo-Adresse, '' bei Fehler (Symcon, dann cURL, dann Streams)
+    // Antworttext einer Open-Meteo-Adresse, '' bei Fehler. Ein einziger Versuch mit kurzer Frist: Bei Netzausfall
+    // blockierten vier Transporte nacheinander den Thread fast eine Minute. cURL nur, wo Symcons Funktion fehlt.
     private function httpGet(string $url): string
     {
-        $content = '';
         if (function_exists('Sys_GetURLContentEx')) {
-            // Timeout in ms; allow redirects
-            $content = @Sys_GetURLContentEx($url, [
-                'Timeout' => 15000,
-                'FollowLocation' => true,
-                'HttpHeader' => [
-                    'Accept: application/json',
-                    'User-Agent: TileVisuWeatherClockTile/1.0'
-                ]
-            ]);
+            // Nur dokumentierte Optionen (Timeout in ms, Zertifikatspruefung)
+            $content = @Sys_GetURLContentEx($url, ['Timeout' => self::HTTP_TIMEOUT_MS, 'VerifyPeer' => true, 'VerifyHost' => true]);
+            return is_string($content) ? $content : '';
         }
-        if (!is_string($content) || $content === '') {
-            if (function_exists('Sys_GetURLContent')) {
-                $content = @Sys_GetURLContent($url);
-            }
+        if (!function_exists('curl_init')) {
+            return '';
         }
-        if (!is_string($content) || $content === '') {
-            // Try cURL if available
-            if (function_exists('curl_init')) {
-                $ch = @curl_init($url);
-                if ($ch) {
-                    @curl_setopt_array($ch, [
-                        CURLOPT_RETURNTRANSFER => true,
-                        CURLOPT_FOLLOWLOCATION => true,
-                        CURLOPT_CONNECTTIMEOUT => 10,
-                        CURLOPT_TIMEOUT => 15,
-                        CURLOPT_HTTPHEADER => [
-                            'Accept: application/json',
-                            'User-Agent: TileVisuWeatherClockTile/1.0'
-                        ],
-                        CURLOPT_SSL_VERIFYPEER => true,
-                        CURLOPT_SSL_VERIFYHOST => 2,
-                        CURLOPT_IPRESOLVE => defined('CURL_IPRESOLVE_V4') ? CURL_IPRESOLVE_V4 : 1
-                    ]);
-                    $res = @curl_exec($ch);
-                    $http = (int)@curl_getinfo($ch, CURLINFO_HTTP_CODE);
-                    $err = @curl_error($ch);
-                    @curl_close($ch);
-                    if (is_string($res) && $res !== '' && ($http >= 200 && $http < 300)) {
-                        $content = $res;
-                    } else {
-                        $this->SendDebug('OpenMeteo', 'cURL error: HTTP ' . $http . ' ' . $err, 0);
-                    }
-                }
-            }
+        $ch = curl_init($url);
+        if ($ch === false) {
+            return '';
         }
-        if (!is_string($content) || $content === '') {
-            // Fallback via streams with UA + Accept header
-            $headers = [
-                'Accept: application/json',
-                'User-Agent: TileVisuWeatherClockTile/1.0'
-            ];
-            $ctx = stream_context_create([
-                'http' => [
-                    'method' => 'GET',
-                    'timeout' => 15,
-                    'ignore_errors' => true,
-                    'header' => implode("\r\n", $headers)
-                ],
-                'ssl' => [
-                    'verify_peer' => true,
-                    'verify_peer_name' => true
-                ]
-            ]);
-            $content = @file_get_contents($url, false, $ctx);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_CONNECTTIMEOUT_MS => self::HTTP_TIMEOUT_MS,
+            CURLOPT_TIMEOUT_MS => self::HTTP_TIMEOUT_MS,
+            CURLOPT_HTTPHEADER => ['Accept: application/json', 'User-Agent: TileVisuWeatherClockTile/1.0'],
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
+        ]);
+        $res = curl_exec($ch);
+        $http = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        if (!is_string($res) || $http < 200 || $http >= 300) {
+            $this->SendDebug('OpenMeteo', 'cURL error: HTTP ' . $http . ' ' . curl_error($ch), 0);
+            $res = '';
         }
-        return is_string($content) ? $content : '';
+        curl_close($ch);
+        return $res;
     }
 
-    private function resolveLocation(): array
+    // [Breite, Laenge] des konfigurierten Standorts, null ohne gueltigen Standort
+    private function resolveLocation(): ?array
     {
-        // Default: North Pole
-        $default = [90.0, 0.0];
+        $default = null;
         $raw = trim((string)$this->ReadPropertyString('Location'));
         if ($raw === '') {
             return $default;
@@ -1017,7 +987,7 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
         }
         $lat = $loc['latitude'] ?? $loc['lat'] ?? null;
         $lon = $loc['longitude'] ?? $loc['lon'] ?? null;
-        if (is_numeric($lat) && is_numeric($lon)) {
+        if (is_numeric($lat) && is_numeric($lon) && abs((float)$lat) <= 90 && abs((float)$lon) <= 180) {
             return [ (float)$lat, (float)$lon ];
         }
         return $default;
@@ -1032,7 +1002,7 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
             'hourly' => 'is_day,weather_code,temperature_2m',
             'models' => 'icon_seamless',
             'current' => 'temperature_2m,is_day,weather_code',
-            'timezone' => 'Europe/Berlin',
+            'timezone' => 'auto',
             'forecast_days' => 5
         ];
         return 'https://api.open-meteo.com/v1/forecast?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986);
@@ -1069,30 +1039,21 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
         return 'hazy-' . $dn;
     }
 
-    private function germanDayNameFromDate(string $date): string
+    // [voller, kurzer] Wochentag zu JJJJ-MM-TT in der Sprache von Symcon; ['', ''] bei ungueltigem Datum
+    private function dayNames(string $date): array
     {
-        // $date format: YYYY-MM-DD
-        try {
-            $dt = new DateTime($date);
-        } catch (Exception $e) {
-            return '';
+        $dt = DateTime::createFromFormat('!Y-m-d', $date);
+        if ($dt === false) {
+            return ['', ''];
         }
-        $en = $dt->format('l');
-        $map = [
-            'Monday' => 'Montag',
-            'Tuesday' => 'Dienstag',
-            'Wednesday' => 'Mittwoch',
-            'Thursday' => 'Donnerstag',
-            'Friday' => 'Freitag',
-            'Saturday' => 'Samstag',
-            'Sunday' => 'Sonntag'
-        ];
-        return $map[$en] ?? '';
+        $day = $dt->format('l');
+        return [$this->Translate($day), $this->Translate(substr($day, 0, 3))];
     }
 
     private function formatTemperatureValue(float $t): string
     {
-        return (string)round($t) . "°C";
+        // (int): round(-0.3) ist -0.0 und hiesse sonst "-0°C"
+        return (string)(int)round($t) . "°C";
     }
 
     // Tag oder Nacht nach der Uhrzeit, wenn Open-Meteo kein is_day liefert

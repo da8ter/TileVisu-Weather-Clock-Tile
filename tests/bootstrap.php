@@ -16,7 +16,7 @@ if (function_exists('curl_init') || filter_var(ini_get('allow_url_fopen'), FILTE
     exit($exitCode);
 }
 
-const KR_READY = 10103, IPS_KERNELSTARTED = 10001, VM_UPDATE = 10603, MM_UPDATE = 10905, VARIABLETYPE_STRING = 3,
+const IS_ACTIVE = 102, KR_READY = 10103, IPS_KERNELSTARTED = 10001, VM_UPDATE = 10603, MM_UPDATE = 10905, VARIABLETYPE_STRING = 3,
     KL_MESSAGE = 10201, KL_WARNING = 10204, KL_ERROR = 10205;
 
 // Instanzzustand und die SDK-Methoden, die das Modul aufruft. Die Typen folgen IPSModuleStrict: ein falscher
@@ -27,6 +27,13 @@ class ModuleDouble
         $updates = [], $hooks = [], $timers = [], $timerCalls = [], $logs = [], $idents = [];
     public int $InstanceID = 12345;
     public int $visualizationType = 0;
+    public int $status = 0;
+
+    protected function SetStatus(int $Status): bool
+    {
+        $this->status = $Status;
+        return true;
+    }
 
     protected function RegisterPropertyInteger(string $Name, int $Value): bool { $this->properties[$Name] = $Value; return true; }
     protected function RegisterPropertyFloat(string $Name, float $Value): bool { $this->properties[$Name] = $Value; return true; }
@@ -94,7 +101,13 @@ class ModuleDouble
     }
     protected function SendDebug(string $Message, string $Data, int $Format): bool { return true; }
     protected function LogMessage(string $Message, int $Type): bool { $this->logs[] = [$Type, $Message]; return true; }
-    public function Translate(string $Text): string { return $Text; }
+    // Wie Symcon auf Deutsch: Uebersetzung aus der locale.json des Moduls, sonst der Text selbst
+    public function Translate(string $Text): string
+    {
+        static $de = null;
+        $de ??= json_decode((string) @file_get_contents(dirname(MODULE_FILE) . '/locale.json'), true)['translations']['de'] ?? [];
+        return $de[$Text] ?? $Text;
+    }
     // Variablen der Instanz (OpenMeteoRaw, CurrentImageUrl) als globale Variablen wie bei Symcon
     protected function MaintainVariable(string $Ident, string $Name, int $Type, string|array $Profile, int $Position, bool $Keep): bool
     {
@@ -246,6 +259,7 @@ function IPS_ApplyChanges(int $InstanceID): bool
 function Sys_GetURLContentEx(string $URL, array $Options): string|false
 {
     $GLOBALS['fetches'][] = $URL;
+    $GLOBALS['fetchOptions'][] = $Options;
     return $GLOBALS['weatherBody'];
 }
 function Sys_GetURLContent(string $URL): string|false
