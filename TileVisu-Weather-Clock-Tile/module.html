@@ -504,8 +504,8 @@
     let dateScaleFactor = 1;       // 1..5 factor for date size relative to clock
     let clockVerticalPercent = 50;
     // Texte und Sprache kommen vom Modul im Kacheldokument (übersetzt); Vorgaben bis dahin englisch
-    let texts = { noImage: 'No image available', messageError: 'Error while processing the message', updateError: 'Error while updating the visualization' };
-    let locale;
+    let tileTexts = { noImage: 'No image available', messageError: 'Error while processing the message', updateError: 'Error while updating the visualization' };
+    let tileLocale;
     let suppressNonWindowResize = true;
     let inWindowResize = false;
     let initialClockLayoutDone = false;
@@ -570,7 +570,7 @@
       const bgA = document.getElementById('bgA');
       const bgB = document.getElementById('bgB');
       if (!url || typeof url !== 'string' || url.trim() === '') {
-        showError(texts.noImage);
+        showError(tileTexts.noImage);
         return;
       }
       // Die Adresse ist versioniert (neuer Inhalt, neue Adresse): kein eigener Cache-Buster, der Browser darf cachen
@@ -604,10 +604,10 @@
           updateDate();
           document.body.classList.remove('show-error');
         };
-        img.onerror = () => showError(texts.noImage);
+        img.onerror = () => showError(tileTexts.noImage);
         img.src = finalUrl;
       } catch (_) {
-        showError(texts.noImage);
+        showError(tileTexts.noImage);
       }
     }
 
@@ -939,7 +939,7 @@
       }
       shownDateKey = new Date().toDateString();
       try {
-        const formatter = new Intl.DateTimeFormat(locale, {
+        const formatter = new Intl.DateTimeFormat(tileLocale, {
           day: '2-digit',
           month: 'long',
           year: 'numeric'
@@ -969,18 +969,18 @@
           try {
             data = JSON.parse(data);
           } catch (parseError) {
-            showError(texts.messageError);
+            showError(tileTexts.messageError);
             return;
           }
         }
 
         if (data.texts && typeof data.texts === 'object') {
-          texts = Object.assign({}, texts, data.texts);
+          tileTexts = Object.assign({}, tileTexts, data.texts);
           const fc = document.getElementById('forecast');
-          if (fc && typeof texts.forecast === 'string') fc.setAttribute('aria-label', texts.forecast);
+          if (fc && typeof tileTexts.forecast === 'string') fc.setAttribute('aria-label', tileTexts.forecast);
         }
         if (typeof data.locale === 'string' && data.locale) {
-          locale = data.locale;
+          tileLocale = data.locale;
           updateDate();
         }
 
@@ -1077,7 +1077,7 @@
               } else if (!sw) {
                 clearImage();
               } else {
-                showError(texts.noImage);
+                showError(tileTexts.noImage);
               }
             }
             if (Array.isArray(data.forecast)) {
@@ -1107,7 +1107,7 @@
         }
       } catch (e) {
         console.error(e);
-        showError(texts.messageError);
+        showError(tileTexts.messageError);
       }
     }
 
@@ -1117,7 +1117,7 @@
         handleMessage(data);
       } catch (e) {
         console.error(e);
-        try { showError(texts.updateError); } catch (_) {}
+        try { showError(tileTexts.updateError); } catch (_) {}
       }
     }
 

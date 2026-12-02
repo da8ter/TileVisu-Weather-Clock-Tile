@@ -643,6 +643,8 @@ $html = (string) file_get_contents($moduleDir . '/module.html');
 check(!str_contains($html, "'de-DE'") && !str_contains($html, 'Kein Bild') && !str_contains($html, "requestAction('GetState'"),
     'Tile has no fixed German date format or texts and does not ask the module when opening');
 check(str_contains($html, "if (iconEl && !iconUrl) {"), 'Tile clears the weather icon when the module sends none');
+// Symcons HTML-SDK legt global `const locale` (Uebersetzungen) an: ein eigenes `let locale` brach die Kachel ab
+check(!preg_match('~^\s*(?:let|const|var)\s+locale\b~m', $html), 'Tile declares no global locale (taken by the HTML SDK)');
 $locale = json_decode((string) file_get_contents($moduleDir . '/locale.json'), true);
 check($locale['translations']['en']['Show forecast'] === 'Current weather and forecast', 'English caption says the checkbox also hides the current weather');
 
