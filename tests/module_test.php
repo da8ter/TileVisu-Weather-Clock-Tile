@@ -481,7 +481,7 @@ tile($d);
 check($fetches === [] && $d->updates === [], 'Opening the tile with outdated data still fetches nothing (renders the cached state)');
 $weatherBody = weather_json(3, 1);
 $d->RequestAction('GetState', 0);
-check($fetches === [] && $d->updates === [], 'GetState never fetches, even with data older than 70 minutes (no fetch in the open path)');
+check($fetches === [] && $d->updates === [], 'GetState does not fetch while the data is still shown (older than 70 minutes, the timer refreshes it)');
 $d->ApplyChanges();
 check(count($fetches) === 1 && last_message($d->updates, 'image')['imageName'] === 'thick-cloud-day',
     'ApplyChanges with data older than 70 minutes fetches once and sends the new state');
@@ -640,8 +640,28 @@ $s->ApplyChanges();
 check(count($fetches) === 1 && query($fetches[0])['latitude'] === '90' && query($fetches[0])['longitude'] === '0',
     'Without a location the tile shows the weather at the North Pole (intended)');
 $html = (string) file_get_contents($moduleDir . '/module.html');
-check(!str_contains($html, "'de-DE'") && !str_contains($html, 'Kein Bild') && !str_contains($html, "requestAction('GetState'"),
-    'Tile has no fixed German date format or texts and does not ask the module when opening');
+check(!str_contains($html, "'de-DE'") && !str_contains($html, 'Kein Bild'), 'Tile has no fixed German date format or texts');
+check(str_contains($html, "requestAction('GetState', 0)"), 'Tile asks the module once after loading (fetch if weather data is missing)');
+reset_world();
+$weatherBody = '';
+$g = tile_module(27110);
+$g->ApplyChanges();
+$fetches = [];
+$g->updates = [];
+$g->RequestAction('GetState', 0);
+check($fetches === [], 'Right after a failed fetch, opening does not try again (5 minutes)');
+$g->buffers['WeatherFetchFailed'] = '';
+$weatherBody = weather_json(3, 1);
+$g->RequestAction('GetState', 0);
+check(count($fetches) === 1 && last_message($g->updates, 'image')['imageName'] === 'thick-cloud-day' && count(last_message($g->updates, 'image')['forecast']) === 4,
+    'Without weather data, opening the tile fetches once and sends the weather to all tiles');
+$g->RequestAction('GetState', 0);
+check(count($fetches) === 1, 'With data in the cache, the next opening fetches nothing');
+$cache = json_decode($g->attributes['WeatherCache'], true);
+$cache['at'] = time() - 30000;
+$g->attributes['WeatherCache'] = json_encode($cache);
+$g->RequestAction('GetState', 0);
+check(count($fetches) === 2, 'Data older than 6 hours (not shown) counts as missing: opening fetches once');
 check(str_contains($html, "if (iconEl && !iconUrl) {"), 'Tile clears the weather icon when the module sends none');
 // Symcons HTML-SDK legt global `const locale` (Uebersetzungen) an: ein eigenes `let locale` brach die Kachel ab
 check(!preg_match('~^\s*(?:let|const|var)\s+locale\b~m', $html), 'Tile declares no global locale (taken by the HTML SDK)');

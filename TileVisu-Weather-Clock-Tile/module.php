@@ -253,8 +253,12 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
                 $this->UpdateNow();
                 return;
             case 'GetState':
-                // Fruehere Kachelfassungen fragen beim Oeffnen nach. Den Stand bringt das Kacheldokument mit
-                // (GetVisualizationTile); abgerufen wird nur im Timer und in ApplyChanges, nie beim Oeffnen.
+                // Die Kachel fragt nach dem Oeffnen nach; ihren Stand bringt sie im Dokument mit. Abgerufen wird
+                // nur, wenn gar keine anzeigbaren Wetterdaten da sind (leer oder aelter als 6 Stunden), dann einmal
+                // und mit Ergebnis an alle Kacheln. Veraltete, aber anzeigbare Daten holt der Timer nach.
+                if ($this->refreshWeatherIfMissing()) {
+                    $this->sendImageUpdate();
+                }
                 return;
         }
         throw new Exception('Invalid Ident');
@@ -896,6 +900,20 @@ class TileVisuWeatherClockTile extends IPSModuleStrict
     private function refreshWeatherIfStale(): bool
     {
         if (!(bool)$this->ReadPropertyBoolean('ShowWeather') || $this->isWeatherFresh()) {
+            return false;
+        }
+        $failedAt = (int)$this->GetBuffer('WeatherFetchFailed');
+        if ($failedAt > 0 && time() - $failedAt < self::WEATHER_RETRY_SECONDS) {
+            return false;
+        }
+        return $this->fetchWeather();
+    }
+
+    // Ruft einmal ab, wenn das Wetter angezeigt wird, aber keine anzeigbaren Daten da sind; nach einem
+    // gescheiterten Abruf erst nach WEATHER_RETRY_SECONDS wieder (sonst fragte jedes Oeffnen bei Netzausfall)
+    private function refreshWeatherIfMissing(): bool
+    {
+        if (!(bool)$this->ReadPropertyBoolean('ShowWeather') || $this->weatherData() !== null) {
             return false;
         }
         $failedAt = (int)$this->GetBuffer('WeatherFetchFailed');

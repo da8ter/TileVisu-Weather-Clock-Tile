@@ -1365,6 +1365,8 @@
     });
 
     document.addEventListener('DOMContentLoaded', () => {
+      // Den Stand bringt das Kacheldokument mit; fehlen Wetterdaten ganz, ruft das Modul daraufhin einmal ab
+      try { requestAction('GetState', 0); } catch (e) { console.error(e); }
       initClock();
       applyClockVertical();
       scheduleLeftStackScale();
