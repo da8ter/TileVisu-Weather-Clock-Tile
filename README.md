@@ -1,5 +1,9 @@
 # TileVisuWeatherClockTile
 
+![Wetter-Uhr-Kachel — Kachel](https://raw.githubusercontent.com/da8ter/images/main/Wetter-Uhr-Kachel%20Kachel.png)
+
+![Wetter-Uhr-Kachel — Vollbild](https://raw.githubusercontent.com/da8ter/images/main/Wetter-Uhr-Kachel%20Vollbild.png)
+
 ## Funktionsumfang
 
 - Zeigt eine **FlipClock** (Uhrzeit mit optionalen Sekunden) und das aktuelle **Datum** als HTML-Kachel in der TileVisu an.
